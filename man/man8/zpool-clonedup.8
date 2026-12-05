@@ -44,7 +44,12 @@ feature
 .Pq see Xr zpool-features 7 .
 It keeps no deduplication table, since the Block Reference Table already
 counts the references to each shared block.
-Between runs the pool keeps a small progress record.
+The duplicates a run finds go into the clonedup table, described below,
+unless the
+.Sy clonedup_table
+pool property is
+.Sy off .
+Between runs the pool also keeps a small progress record.
 It holds the transaction group in which the last completed default or full
 run started, shown as the
 .Sy last_clonedup_txg
@@ -156,7 +161,9 @@ counts the runs and dry runs that ended before they finished.
 adds up the size of every counting filter a run has taken.
 .Sy recv_runs
 counts the passes run by
-.Nm zfs Cm receive Fl k .
+.Nm zfs Cm receive Fl k
+and
+.Fl K .
 .Pp
 A run never touches:
 .Bl -bullet -compact
@@ -428,6 +435,8 @@ reopens it, such as
 or an import.
 While a
 .Nm zfs Cm receive Fl k
+or
+.Fl K
 pass is running, a request to start a run fails with a message that says
 so.
 .Pp
@@ -460,6 +469,8 @@ Index every block instead of only those written since the last completed
 run, and skip the matching walk.
 Only a full run finds duplicates among data that existed before the last
 run.
+A full run also drops the entries of the clonedup table and builds it
+again from what it finds.
 .It Fl n
 Dry run.
 Perform every phase and make the checks a real run makes, but clone nothing,
@@ -480,6 +491,7 @@ It exists only in memory, so an export or a reboot ends it, and
 then reports nothing about it.
 It does not advance
 .Sy last_clonedup_txg .
+It reads and writes no clonedup table.
 .It Fl p
 Pause a running clonedup.
 To resume it, run
@@ -506,6 +518,8 @@ A quick run does not advance
 .Sy last_clonedup_txg ,
 so the next run without this flag matches the same blocks against older
 data.
+It adds the groups it finds to the clonedup table but makes no walk of the
+whole pool for it.
 .It Fl s
 Stop a running clonedup.
 This never stops a scrub.
@@ -585,7 +599,8 @@ those that a failed read or another error kept out.
 .Sy clonedup_min_txg
 is the
 .Sy last_clonedup_txg
-the run started from, or 0 for a full run.
+the run started from, or 0 for a full run and for a default run that indexes
+all blocks for the clonedup table, see below.
 The run indexes only blocks born after it.
 .Sy clonedup_max_txg
 is the transaction group the run started in, which a completed default or
@@ -609,6 +624,8 @@ total.
 A dataset with
 .Sy clonedup Ns = Ns Sy off
 is not walked, but a walk over the whole pool counts its space as walked.
+The one walk of each partition that keeps the clonedup table walks it all
+the same.
 The space saved counts each redirected block once, at its allocated size
 rather than its deflated size, at one of its references.
 If the run skips that reference, the block counts nothing.
@@ -626,6 +643,282 @@ activity.
 The bytes it reports as remaining are the total less the current walk's
 count, which means little during a walk that shows no total or while the
 run applies.
+.
+.Ss The clonedup table
+When the
+.Sy clonedup
+feature is enabled and the
+.Sy clonedup_table
+pool property is not
+.Sy off ,
+each run that is not a dry run keeps a table of known duplicates in the
+pool.
+A known duplicate is a group of blocks with equal content that a run found,
+whether it cloned them or skipped them, or a block that the Block Reference
+Table shares.
+The table holds one 32-byte entry for each, and the entry names one place
+that holds the block: a dataset's lineage, an object, a block number and the
+block's logical birth.
+Of the places a block has, the entry names one that a snapshot holds before
+one that only the live dataset holds, then one that is not a gang block,
+then one on a special vdev, then the oldest.
+With scope
+.Sy all
+.Pq see Xr zpoolprops 7
+the table also keeps an entry for every other block, in a separate unshared
+part.
+No write, read, free, clone or destroy looks the table up, and import reads
+none of it.
+A wrong or missing entry makes no difference to the data.
+.Pp
+The first run on a pool with the feature enabled creates the table.
+Until a run that starts at transaction group 0 completes, a default run
+indexes all blocks, as a full run does, and reports a
+.Sy clonedup_min_txg
+of 0.
+A quick run and a dry run still index only the blocks written since the last
+completed run.
+A run that an import restarts still counts if it kept the table from its
+first partition on.
+The table splits the checksum space into ranges, as a run splits it into
+partitions.
+Before it walks a partition, a run reads that part of the table into
+memory, at 16 bytes an entry and 48 more for each entry it has to move.
+It plans its partitions so that this takes at most half of
+.Sy zfs_clonedup_scan_mem_max ,
+less what it needs to read and write the table.
+One walk of each partition starts at transaction group 0: the matching
+walk, the index walk of a full run, or a walk the run adds when its index
+walk found nothing new.
+So a run with a table walks all of the pool's block pointers once for each
+partition even when nothing has changed, and it may use more partitions
+than its index alone needs.
+That walk also enters datasets with
+.Sy clonedup Ns = Ns Sy off
+and datasets being received, because a block there still counts as a
+place of its content.
+It counts the places of each entry's block and checks that the entry's own
+place is still there.
+After the apply, the run writes that part of the table again.
+It writes each range of the partition on its own.
+A range gets an overlay while the overlay and the range's changes stay
+within an eighth of its base, and a new base otherwise, and a range with no
+changes stays as it is.
+So ranges the clonedup thread split stay split.
+The run joins a partition's ranges into one only when together they hold no
+more than one transaction group takes.
+It adds an entry for each group the apply settled, naming the copy the
+apply kept, and one for each block the Block Reference Table shares that has
+none.
+A live entry that a snapshot holds stays rather than give way to a new
+group's copy.
+An entry whose block has a single place left goes, or with scope
+.Sy all
+moves to the unshared part.
+An entry whose place or dataset is gone, or that names a place no snapshot
+holds while a snapshot holds another, gets marked, and the next run moves it
+to the best place its walk finds.
+.Nm zpool Cm status
+shows the reading and the writing of the table as phases of each
+partition.
+A sync task writes at most 32 MiB of the table in one transaction group,
+copies and indirect blocks included.
+ZFS frees the objects the table no longer uses a span at a time in later
+transaction groups.
+.Pp
+A dataset that a run leaves out, because of
+.Sy clonedup Ns = Ns Sy off
+or because it is being received, keeps the oldest window a run left it out
+of.
+Runs index it from there until a complete run without
+.Fl q
+indexes it and writes the table of every partition.
+A quick run notes datasets that are gone, and the next run that walks
+drops their entries.
+.Pp
+A run reads the table's blocks so that a bad checksum counts on the device
+and logs no permanent error, and a scrub or resilver reads them the same
+way.
+A run remembers up to 64 table blocks it could not read and reads none of
+them again.
+It indexes each partition that held one from transaction group 0, which
+rebuilds that part of the table.
+Past 64 it stops reading that part of the table.
+An I/O error does log a permanent error, see
+.Sy clonedup_table
+in
+.Xr zpoolprops 7 .
+.Pp
+Sends and receives read the table as well.
+.Nm zfs Cm send Fl k
+looks up each block that the Block Reference Table may share.
+When an entry names a snapshot that holds the same block in the same place
+on disk, the send writes a clone hint with the block.
+How the send reads the table depends on its size, on the memory
+.Sy zfs_clonedup_scan_mem_max
+leaves and on the size of the stream.
+It shares another send's copy of the table, looks entries up one at a time,
+reads the table into memory, or builds a filter of the keys outside its own
+dataset.
+If none of these fits the memory, it sends no hints.
+.Nm zfs Cm receive Fl K
+looks up the blocks of each partition of its index, one at a time for a few
+of them, or by reading that part of the table beside the index for many.
+.Pp
+After a receive with
+.Fl k
+or
+.Fl K
+takes its snapshot, it adds an entry for each group its pass found and for
+each hint it cloned from.
+With scope
+.Sy all
+it also adds one for each block it wrote that had none.
+Receives add to a log, which lookups read ahead of the rest of the table.
+A receive that would leave more than 8 batches in the log merges the two
+neighbouring batches with the fewest entries, as far as
+.Sy zfs_clonedup_table_txg_bytes
+allows, and merges nothing past that.
+Once the log holds more than 16 batches, the pool's clonedup thread merges
+pairs of them until it holds 16 again.
+Receives go on adding batches while it works.
+A receive waits only when the log holds 32 batches.
+It waits for other receives' writes to sync, and then for the thread to
+merge, until a signal, an export or a suspend of the pool ends the wait.
+Neither wait closes a transaction group early.
+If the thread's merge fails, as it does on a pool too full to write the
+merged batches, the receive stops waiting and drops its batch.
+The thread tries the merge again in a later transaction group.
+Once the log holds more than an eighth of the table, each receive moves the
+log's part of up to 4 ranges into the table.
+It stops sooner once it has written 8 times as many entries as it added, or
+when the next range would pass
+.Sy zfs_clonedup_table_txg_bytes .
+The first range always moves, however large it is.
+A receive writes that part into an overlay next to the range's base and
+never rewrites the base.
+Once an overlay holds more than an eighth of its base, receives stop at that
+range, and the pool's clonedup thread merges overlay and base into a new
+base.
+The thread splits a range with more entries than one transaction group takes
+into up to 64 smaller ones.
+The thread merges the log before its next rewrite.
+It writes no more per transaction group than a receive does, receives go on
+adding to the log while it works, and it stops while a run needs the thread
+to read the table, clone or write the table.
+A receive that finds 32 batches during one of those phases drops its batch
+at once instead of waiting.
+A receive that drops its batch still completes with all of its data, and
+the table lacks its entries until a run adds them.
+A merge or a rewrite that a run or an export stops starts over later if it
+is still needed.
+The thread frees what a stopped one wrote before its next merge or rewrite,
+and also after the run ends and after an import, so the space comes back
+even when the work is no longer needed.
+A run takes the log in as it writes each partition, and a complete run
+removes the batches that were there when it started.
+.Pp
+Neither a send nor a receive holds a snapshot it reads from, so a destroy
+never waits for one.
+They read a snapshot's blocks in a way that makes a freed and reused block
+fail quietly.
+Before a receive clones from another dataset's snapshot, it waits until the
+transaction group before its own has synced, and then checks that the
+snapshot is still the one it read.
+.Pp
+The kstat
+.Pa zfs/ Ns Ar pool Ns Pa /clonedup
+counts the table's work too.
+.Sy table_walks
+counts the walks that checked the table,
+.Sy table_loaded
+the entries read into a run, and
+.Sy table_added
+and
+.Sy table_dropped
+the entries runs added and dropped.
+.Sy table_rehome_set
+counts the entries marked to move and
+.Sy table_rehome_moved
+the ones moved.
+.Sy table_spilled
+counts the blocks a walk kept to add,
+.Sy table_no_entry
+the blocks whose numbers do not fit an entry,
+.Sy table_bytes
+the bytes written and
+.Sy table_sync_max_us
+the longest sync task that wrote the table.
+.Sy table_damaged
+counts the table blocks and records a run could not use,
+.Sy table_abandoned
+the parts of the table a run stopped reading,
+.Sy table_freed
+the objects freed and
+.Sy table_stuck
+the objects whose free could not read an indirect block.
+The next run tries those again.
+.Sy table_lookups
+counts the entries that sends and receives looked up,
+.Sy table_copies
+the copies of the table that sends read into memory, and
+.Sy table_send_bytes
+and
+.Sy table_recv_bytes
+the table bytes they read.
+.Sy table_appends
+counts the receives that wrote to the table,
+.Sy table_append_lost
+the writes dropped because the table changed under them or the log had no
+place for them,
+.Sy table_append_run_lost
+the ones of those dropped while a run's phase held the thread,
+.Sy table_merges
+the log batches receives merged and
+.Sy table_folds
+the ranges that took in the log.
+.Sy table_rewrites
+counts the bases the clonedup thread rewrote,
+.Sy table_bg_merges
+the pairs of log batches it merged, and
+.Sy table_behind
+the complete runs that left the table older than their own window, as they
+could not read or write all of it.
+The next run indexes from where the table was last current, so while this
+count grows, every run indexes more.
+.Sy send_hints
+counts the hints sent,
+.Sy send_hint_skips
+the entries that gave none and
+.Sy send_no_table
+the sends that had no memory for the table.
+.Sy recv_waits
+counts the clone batches that waited for a transaction group,
+.Sy recv_hint_bad
+the malformed hints receives dropped,
+.Sy recv_hint_lost
+the hints dropped because the memory cap was reached,
+.Sy recv_entry_lost
+the entries receives did not add to the table for the same reason, and
+.Sy recv_hint_clones
+and
+.Sy recv_table_clones
+the blocks they cloned from hints and from the table.
+A block a receive wrote instead counts in one of
+.Sy recv_miss_none
+for no entry,
+.Sy recv_miss_headonly
+for an entry no snapshot holds,
+.Sy recv_miss_dead
+for a place that is gone,
+.Sy recv_miss_rejected
+for data that differs, a failed check or a source destroyed meanwhile,
+.Sy recv_miss_wait
+for a wait that a signal or a suspended pool ended, and
+.Sy recv_miss_unresolved
+for a hint whose snapshot is not on the pool.
+.Sy mem_peak
+includes the memory the table takes.
 .
 .Sh EXAMPLES
 .Ss Example 1 : No Deduplicating data written since the last run

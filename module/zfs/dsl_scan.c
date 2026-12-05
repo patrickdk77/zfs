@@ -22,6 +22,7 @@
 
 #include <sys/dsl_scan.h>
 #include <sys/dsl_clonedup.h>
+#include <sys/dsl_clonedup_table.h>
 #include <sys/dsl_pool.h>
 #include <sys/dsl_dataset.h>
 #include <sys/dsl_prop.h>
@@ -1168,7 +1169,9 @@ dsl_scan_setup_sync(void *arg, dmu_tx_t *tx)
 		    dsl_scan_clonedup_to_examine(spa);
 		if (!(scn->scn_phys.scn_flags & DSF_CLONEDUP_FULL))
 			scn->scn_phys.scn_min_txg =
-			    dsl_clonedup_last_txg(dp);
+			    dsl_clonedup_table_min_txg(dp,
+			    scn->scn_phys.scn_flags,
+			    dsl_clonedup_last_txg(dp));
 		scn->scn_clonedup_applying = B_FALSE;
 		dsl_clonedup_run_setup(dp->dp_clonedup,
 		    scn->scn_phys.scn_flags & DSL_CLONEDUP_MODE_FLAGS,
@@ -1176,6 +1179,11 @@ dsl_scan_setup_sync(void *arg, dmu_tx_t *tx)
 		    scn->scn_phys.scn_max_txg,
 		    setup_sync_arg->restart,
 		    &setup_sync_arg->clonedup_filter, tx);
+		/* the zthr reads the table before the first walk */
+		if (dsl_clonedup_loading(dp->dp_clonedup)) {
+			scn->scn_clonedup_applying = B_TRUE;
+			dsl_clonedup_apply_wakeup(spa);
+		}
 		if (!dryrun)
 			spa_feature_incr(spa, SPA_FEATURE_CLONEDUP,
 			    tx);
@@ -3283,6 +3291,9 @@ dsl_scan_clonedup_skip(dsl_scan_t *scn, dsl_dataset_t *ds)
 	if (!DSL_SCAN_IS_CLONEDUP(scn) ||
 	    scn->scn_clonedup_dsmode != ZFS_CLONEDUP_OFF)
 		return (B_FALSE);
+	/* the table's walk counts every place a block has */
+	if (dsl_clonedup_table_walking(scn->scn_dp->dp_clonedup))
+		return (B_FALSE);
 	if (!ZB_IS_ZERO(&scn->scn_phys.scn_bookmark) ||
 	    scn->scn_phys.scn_cur_min_txg != dsp->ds_prev_snap_txg ||
 	    (dsp->ds_prev_snap_obj != 0 &&
@@ -3307,6 +3318,7 @@ dsl_scan_visitds(dsl_scan_t *scn, uint64_t dsobj, dmu_tx_t *tx)
 		(void) dsl_prop_get_int_ds(ds,
 		    zfs_prop_to_name(ZFS_PROP_CLONEDUP), &mode);
 		scn->scn_clonedup_dsmode = mode;
+		dsl_clonedup_table_ds(dp->dp_clonedup, ds, mode);
 	}
 
 	if (scn->scn_phys.scn_cur_min_txg >=
@@ -5571,6 +5583,8 @@ dsl_scan_clonedup_apply_check(dsl_scan_t *scn, dmu_tx_t *tx)
 	dsl_clonedup_t *dcl = scn->scn_dp->dp_clonedup;
 	uint64_t min_txg = 0;
 
+	/* a run that replaced a busy one may start its table now */
+	dsl_clonedup_table_pickup(dcl, tx);
 	if (!dsl_clonedup_apply_done(dcl, tx->tx_txg)) {
 		/*
 		 * Setting zfs_clonedup_apply_enabled or
@@ -5586,6 +5600,11 @@ dsl_scan_clonedup_apply_check(dsl_scan_t *scn, dmu_tx_t *tx)
 		scn->scn_phys.scn_to_examine =
 		    dsl_scan_clonedup_to_examine(scn->scn_dp->dp_spa);
 		dsl_scan_clonedup_start_walk(scn, min_txg, tx);
+		break;
+	case DCLN_APPLY:
+		/* the table's LOAD or TABLE phase, in the zthr */
+		scn->scn_clonedup_applying = B_TRUE;
+		dsl_clonedup_apply_wakeup(scn->scn_dp->dp_spa);
 		break;
 	default:
 		scn->scn_done_txg = tx->tx_txg + 1;
@@ -5625,6 +5644,9 @@ dsl_scan_clonedup_cb(dsl_pool_t *dp, const blkptr_t *bp,
 		scn->scn_phys.scn_examined += dsize;
 		spa->spa_scan_pass_exam += dsize;
 	}
+	/* the table counts places in off and inconsistent ones */
+	if (ds != NULL)
+		dsl_clonedup_table_visit(dcl, bp, zb, dnp, ds);
 	if (ds == NULL ||
 	    scn->scn_clonedup_dsmode == ZFS_CLONEDUP_OFF)
 		return (0);
@@ -5687,8 +5709,13 @@ dsl_scan_scrub_cb(dsl_pool_t *dp,
 		needs_io = B_FALSE;
 	}
 
-	/* If it's an intent log block, failure is expected. */
-	if (zb->zb_level == ZB_ZIL_LEVEL)
+	/*
+	 * If it's an intent log block, failure is expected.  The
+	 * next clonedup run rebuilds a damaged table segment, so
+	 * its damage logs nothing either.
+	 */
+	if (zb->zb_level == ZB_ZIL_LEVEL ||
+	    dsl_clonedup_table_scrub_bp(bp, zb))
 		zio_flags |= ZIO_FLAG_SPECULATIVE;
 
 	for (int d = 0; d < BP_GET_NDVAS(bp); d++) {

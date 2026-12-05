@@ -2378,9 +2378,11 @@ working on a scrub between TXG flushes.
 Error blocks to be scrubbed in one txg.
 .
 .It Sy zfs_clonedup_scan_mem_max Ns = Ns Sy 0 Ns B Pq u64
-The most memory, in bytes, the clonedup index and the counting filter may
-use together.
-The filter takes at most half of it.
+The most memory, in bytes, that the clonedup index, the counting filter, the
+part of the clonedup table a run reads, and the sends and receives that use
+the table may use together.
+The filter takes at most half of it, and so does the table.
+Sends and receives take at most a quarter of it between them.
 Zero derives the limit the way a scrub sizes its queues, from
 .Sy zfs_scan_mem_lim_fact ,
 capped at a twentieth of the space the pool has allocated and floored at
@@ -2446,6 +2448,10 @@ A small pool or a low
 lowers that cap further, but not below 64 unless this value is lower.
 It also caps one take from the index, which holds at least 2 and at most
 1024 entries.
+In a receive's clone batch, the first clone hold of a transaction always goes
+in, and one hold counts at most 434688 bytes of memory.
+A further hold goes in only if the transaction's holds, with it, count no more
+than 131752 bytes for each clone the per-transaction cap allows.
 A transaction waits for the previous transaction group to sync.
 It skips the wait only when its source is a snapshot, its destination is not
 an open volume, no snapshot of the destination can still sync ahead of it, and
@@ -2483,6 +2489,35 @@ The pass holds the locks through the sleep as a reader, so reads of those
 blocks go on and writes wait.
 The sleep does not count toward the time the run sizes its next pass from.
 A sleep in progress ends early once it has lasted as long as a lowered value.
+Intended for use with the test suite to widen race windows.
+.
+.It Sy zfs_clonedup_table_delay_ms Ns = Ns Sy 0 Ns ms Pq uint
+Sleep this long before each write of the clonedup table that a run or a
+receive hands to syncing context, before the thread that writes a run's
+table frees the table state of a run that ended, and after each 1024 entries
+that a send reads into its in-core copy of the table.
+A sleep before a write ends early when the table work stops.
+A sleep in progress ends early once it has lasted as long as a lowered value.
+Intended for use with the test suite to widen race windows.
+.
+.It Sy zfs_clonedup_table_txg_bytes Ns = Ns Sy 33554432 Ns B Po 32 MiB Pc Pq u64
+The most bytes of clonedup table writes that one transaction group takes
+from a run, from a receive, or from the clonedup thread's rewrite of a
+range's base or merge of the log, counting each copy that the
+.Sy clonedup_table
+property asks for.
+The rewrite splits a range with more entries than this holds into smaller
+ones, and a run joins the ranges of a partition into one only when together
+they hold no more than this.
+A write that needs more waits for the next transaction group to open on its
+own and goes on there.
+So a receive that adds more than this to the table returns only after
+several transaction groups have closed.
+Other receives wait for it before they write to the table.
+Values below 16 KiB act as 16 KiB.
+.
+.It Sy zfs_clonedup_recv_assign_delay_ms Ns = Ns Sy 0 Ns ms Pq uint
+Sleep this long before a receive's clone batch takes its transaction group.
 Intended for use with the test suite to widen race windows.
 .
 .It Sy zfs_clonedup_yield_timeout_ms Ns = Ns Sy 10000 Ns ms Pq uint

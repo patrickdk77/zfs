@@ -325,6 +325,7 @@ typedef enum {
 	ZPOOL_PROP_SELOG_EXPANDSZ,
 	ZPOOL_PROP_SELOG_FRAGMENTATION,
 	ZPOOL_PROP_LAST_CLONEDUP_TXG,
+	ZPOOL_PROP_CLONEDUP_TABLE,
 	ZPOOL_NUM_PROPS
 } zpool_prop_t;
 
@@ -1284,7 +1285,20 @@ typedef enum pool_clonedup_phase {
 	 * even when they run first.
 	 */
 	POOL_CLONEDUP_COUNT,	/* count keys before indexing them */
+	POOL_CLONEDUP_LOAD,	/* read the table for a partition */
+	POOL_CLONEDUP_TABLE,	/* write the partition's table */
 } pool_clonedup_phase_t;
+
+/*
+ * Values of the clonedup_table pool property: 0 is off, and any
+ * other value is ZPOOL_CLONEDUP_TABLE_ON plus the bits below.
+ */
+#define	ZPOOL_CLONEDUP_TABLE_OFF	0
+#define	ZPOOL_CLONEDUP_TABLE_ON		1
+#define	ZPOOL_CLONEDUP_TABLE_SPECIAL	1	/* not data */
+#define	ZPOOL_CLONEDUP_TABLE_FULL	2	/* not sparse */
+#define	ZPOOL_CLONEDUP_TABLE_ALL	4	/* not dups */
+#define	ZPOOL_CLONEDUP_TABLE_MAX	8
 
 typedef enum {
 	CS_NONE,

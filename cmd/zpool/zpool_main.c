@@ -279,7 +279,9 @@ static const char *pool_clonedup_phase_str[] = {
 	"INDEX",
 	"MATCH",
 	"APPLY",
-	"COUNT"
+	"COUNT",
+	"LOAD",
+	"TABLE"
 };
 
 static const char *vdev_rebuild_state_str[] = {
@@ -9505,6 +9507,14 @@ print_clonedup_status(pool_scan_stat_t *ps, uint_t c)
 			    "cloned", saved,
 			    dryrun ? "reclaimable" :
 			    "saved", held, apply_pct);
+			break;
+		case POOL_CLONEDUP_LOAD:
+		case POOL_CLONEDUP_TABLE:
+			(void) printf("\t%s the clonedup table, "
+			    "partition %llu of %llu\n",
+			    phase == POOL_CLONEDUP_LOAD ? "reading" :
+			    "updating", (u_longlong_t)part + 1,
+			    (u_longlong_t)parts);
 			break;
 		default:
 			break;

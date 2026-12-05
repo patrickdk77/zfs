@@ -77,6 +77,7 @@
 #include <sys/dsl_crypt.h>
 #include <sys/dsl_scan.h>
 #include <sys/dsl_clonedup.h>
+#include <sys/dsl_clonedup_table.h>
 #include <sys/btree.h>
 #include <sys/brt.h>
 #include <sys/brt_impl.h>
@@ -1209,6 +1210,196 @@ dump_scan_phys(const uint64_t *words, uint64_t nwords)
 #undef FLAG
 }
 
+/* One record of the clonedup table's range ZAP. */
+static void
+dump_clonedup_range(const dsl_clonedup_range_t *r)
+{
+	(void) printf("\t\t\trange %016llx/%llu: rehome %llu\n",
+	    (u_longlong_t)r->dcr_lo, (u_longlong_t)r->dcr_bits,
+	    (u_longlong_t)r->dcr_rehome);
+	for (int s = 0; s < DCT_NSUB; s++) {
+		const dsl_clonedup_tlevel_t *b =
+		    &r->dcr_lv[s][DCT_BASE];
+		const dsl_clonedup_tlevel_t *o =
+		    &r->dcr_lv[s][DCT_OVERLAY];
+
+		(void) printf("\t\t\t    %s %llu: base %llu/%llu "
+		    "%llu, overlay %llu/%llu %llu\n",
+		    s == DCT_SHARED ? "shared" : "unshared",
+		    (u_longlong_t)r->dcr_entries[s],
+		    (u_longlong_t)b->dtv_seg,
+		    (u_longlong_t)b->dtv_fence,
+		    (u_longlong_t)b->dtv_count,
+		    (u_longlong_t)o->dtv_seg,
+		    (u_longlong_t)o->dtv_fence,
+		    (u_longlong_t)o->dtv_count);
+	}
+}
+
+/*
+ * The clonedup table's log: its batches and their entries, with one
+ * line a batch at -ddddd.
+ */
+static void
+dump_clonedup_log(objset_t *mos, uint64_t root)
+{
+	dsl_clonedup_tbatch_t b;
+	uint64_t lobj = 0;
+	uint64_t n[DCT_NSUB] = { 0, 0 };
+	uint64_t e[DCT_NSUB] = { 0, 0 };
+	zap_cursor_t zc;
+	zap_attribute_t *za;
+
+	(void) zap_lookup(mos, root, DCT_ROOT_LOG, 8, 1, &lobj);
+	za = zap_attribute_alloc();
+	for (zap_cursor_init(&zc, mos, lobj);
+	    lobj != 0 && zap_cursor_retrieve(&zc, za) == 0;
+	    zap_cursor_advance(&zc)) {
+		if (za->za_num_integers != DCT_BATCH_WORDS ||
+		    zap_lookup(mos, lobj, za->za_name, 8,
+		    DCT_BATCH_WORDS, &b) != 0 ||
+		    b.dtg_sub >= DCT_NSUB)
+			continue;
+		n[b.dtg_sub]++;
+		e[b.dtg_sub] += b.dtg_count;
+	}
+	zap_cursor_fini(&zc);
+	(void) printf("\t\t\tlog_shared_batches = %llu\n",
+	    (u_longlong_t)n[DCT_SHARED]);
+	(void) printf("\t\t\tlog_unshared_batches = %llu\n",
+	    (u_longlong_t)n[DCT_UNSHARED]);
+	(void) printf("\t\t\tlog_shared_entries = %llu\n",
+	    (u_longlong_t)e[DCT_SHARED]);
+	(void) printf("\t\t\tlog_unshared_entries = %llu\n",
+	    (u_longlong_t)e[DCT_UNSHARED]);
+	for (zap_cursor_init(&zc, mos, lobj); dump_opt['d'] >= 5 &&
+	    lobj != 0 && zap_cursor_retrieve(&zc, za) == 0;
+	    zap_cursor_advance(&zc)) {
+		if (za->za_num_integers != DCT_BATCH_WORDS ||
+		    zap_lookup(mos, lobj, za->za_name, 8,
+		    DCT_BATCH_WORDS, &b) != 0)
+			continue;
+		(void) printf("\t\t\tbatch %llu: %s %llu/%llu %llu, "
+		    "cursor %016llx epoch %llu\n",
+		    (u_longlong_t)b.dtg_seq,
+		    b.dtg_sub == DCT_SHARED ? "shared" : "unshared",
+		    (u_longlong_t)b.dtg_seg,
+		    (u_longlong_t)b.dtg_fence,
+		    (u_longlong_t)b.dtg_count,
+		    (u_longlong_t)b.dtg_key,
+		    (u_longlong_t)b.dtg_epoch);
+	}
+	zap_cursor_fini(&zc);
+	zap_attribute_free(za);
+}
+
+/*
+ * The clonedup table's root, the totals of its ranges, and its
+ * lineages.
+ */
+static void
+dump_clonedup_table(objset_t *mos, uint64_t root)
+{
+	static const char *const keys[] = {
+		DCT_ROOT_VERSION, DCT_ROOT_SCOPE, DCT_ROOT_GEN,
+		DCT_ROOT_TXG, DCT_ROOT_SEEDED, DCT_ROOT_DISCARD,
+		DCT_ROOT_LINEAGES, DCT_ROOT_LOGSEQ, DCT_ROOT_SEEDRUN,
+		DCT_ROOT_SEEDPOS, DCT_ROOT_CURRENT, DCT_ROOT_DICT
+	};
+	static const char *const zaps[] = {
+		DCT_ROOT_PENDING, DCT_ROOT_FREEING, DCT_ROOT_STUCK,
+		DCT_ROOT_RPENDING, DCT_ROOT_WPENDING
+	};
+	uint64_t fold[2] = { 0, 0 };
+	uint64_t rec[DCT_RANGE_WORDS];
+	const dsl_clonedup_range_t *r = (dsl_clonedup_range_t *)rec;
+	uint64_t ent[DCT_NSUB] = { 0, 0 };
+	uint64_t sum[DCT_NSUB] = { 0, 0 };
+	uint64_t ovl = 0;
+	uint64_t nranges = 0;
+	uint64_t rehome = 0;
+	uint64_t ranges = 0;
+	uint64_t dict = 0;
+	uint64_t nlin = 0;
+	uint64_t v;
+	zap_cursor_t zc;
+	zap_attribute_t *za;
+
+	for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+		v = 0;
+		(void) zap_lookup(mos, root, keys[i], 8, 1, &v);
+		(void) printf("\t\t\t%s = %llu\n", keys[i],
+		    (u_longlong_t)v);
+	}
+	(void) zap_lookup(mos, root, DCT_ROOT_ENTRIES, 8, DCT_NSUB,
+	    ent);
+	(void) printf("\t\t\tshared_entries = %llu\n",
+	    (u_longlong_t)ent[DCT_SHARED]);
+	(void) printf("\t\t\tunshared_entries = %llu\n",
+	    (u_longlong_t)ent[DCT_UNSHARED]);
+	for (size_t i = 0; i < ARRAY_SIZE(zaps); i++) {
+		uint64_t obj = 0;
+		uint64_t n = 0;
+
+		(void) zap_lookup(mos, root, zaps[i], 8, 1, &obj);
+		if (obj != 0)
+			(void) zap_count(mos, obj, &n);
+		(void) printf("\t\t\t%s = %llu\n", zaps[i],
+		    (u_longlong_t)n);
+	}
+
+	(void) zap_lookup(mos, root, DCT_ROOT_RANGES, 8, 1, &ranges);
+	za = zap_attribute_alloc();
+	for (zap_cursor_init(&zc, mos, ranges);
+	    ranges != 0 && zap_cursor_retrieve(&zc, za) == 0;
+	    zap_cursor_advance(&zc)) {
+		if (za->za_num_integers != DCT_RANGE_WORDS ||
+		    zap_lookup(mos, ranges, za->za_name, 8,
+		    DCT_RANGE_WORDS, rec) != 0)
+			continue;
+		nranges++;
+		rehome += r->dcr_rehome;
+		for (int s = 0; s < DCT_NSUB; s++) {
+			sum[s] += r->dcr_entries[s];
+			ovl += r->dcr_lv[s][DCT_OVERLAY].dtv_count;
+		}
+		if (dump_opt['d'] >= 5)
+			dump_clonedup_range(r);
+	}
+	zap_cursor_fini(&zc);
+	zap_attribute_free(za);
+	(void) printf("\t\t\tranges = %llu\n", (u_longlong_t)nranges);
+	(void) printf("\t\t\trange_shared_entries = %llu\n",
+	    (u_longlong_t)sum[DCT_SHARED]);
+	(void) printf("\t\t\trange_unshared_entries = %llu\n",
+	    (u_longlong_t)sum[DCT_UNSHARED]);
+	(void) printf("\t\t\toverlay_entries = %llu\n",
+	    (u_longlong_t)ovl);
+	(void) printf("\t\t\trehome = %llu\n", (u_longlong_t)rehome);
+	(void) zap_lookup(mos, root, DCT_ROOT_FOLD, 8, 2, fold);
+	(void) printf("\t\t\tfold_key = %llu\n",
+	    (u_longlong_t)fold[0]);
+	(void) printf("\t\t\tfold_epoch = %llu\n",
+	    (u_longlong_t)fold[1]);
+	dump_clonedup_log(mos, root);
+
+	(void) zap_lookup(mos, root, DCT_ROOT_DICT, 8, 1, &dict);
+	(void) zap_lookup(mos, root, DCT_ROOT_LINEAGES, 8, 1, &nlin);
+	for (uint64_t i = 0; dict != 0 && i < nlin; i++) {
+		dsl_clonedup_tlin_phys_t ph;
+
+		if (dmu_read(mos, dict, i * sizeof (ph), sizeof (ph),
+		    &ph, DMU_READ_PREFETCH) != 0)
+			break;
+		(void) printf("\t\t\tlineage %llu = head %llu guid "
+		    "%llu from %llu flags %llu\n", (u_longlong_t)i,
+		    (u_longlong_t)ph.dlp_head,
+		    (u_longlong_t)ph.dlp_guid,
+		    (u_longlong_t)ph.dlp_from,
+		    (u_longlong_t)ph.dlp_flags);
+	}
+}
+
 /*
  * The clonedup progress record, one field to a line.  Words past the
  * end of a shorter record read as zero, as the kernel reads them.
@@ -1343,6 +1534,10 @@ dump_zap(objset_t *os, uint64_t object, void *data, size_t size)
 			    DMU_POOL_CLONEDUP_SCAN) == 0)
 				dump_clonedup_scan(prop,
 				    attrp->za_num_integers);
+			else if (strcmp(attrp->za_name,
+			    DMU_POOL_CLONEDUP_TABLE) == 0)
+				dump_clonedup_table(os,
+				    *(uint64_t *)prop);
 			else if (strcmp(attrp->za_name,
 			    DMU_POOL_SCAN) == 0)
 				dump_scan_phys(prop,
@@ -9271,6 +9466,13 @@ mos_leak_log_spacemaps(spa_t *spa)
 }
 
 static void
+mos_clonedup_table_refd(uint64_t obj, void *arg)
+{
+	(void) arg;
+	mos_obj_refd(obj);
+}
+
+static void
 errorlog_count_refd(objset_t *mos, uint64_t errlog)
 {
 	zap_cursor_t zc;
@@ -9337,6 +9539,9 @@ dump_mos_leaks(spa_t *spa)
 		vdev_indirect_mapping_close(vim);
 	}
 	deleted_livelists_dump_mos(spa);
+	(void) dsl_clonedup_table_objects(mos,
+	    mos_clonedup_table_refd,
+	    NULL);
 
 	if (dp->dp_origin_snap != NULL) {
 		dsl_dataset_t *ds;
