@@ -25,6 +25,7 @@
 #include <sys/dmu.h>
 #include <sys/dmu_objset.h>
 #include <sys/dmu_tx.h>
+#include <sys/dsl_clonedup.h>
 #include <sys/dsl_dataset.h>
 #include <sys/dsl_dir.h>
 #include <sys/dsl_prop.h>
@@ -1197,6 +1198,7 @@ dsl_dir_space_available(dsl_dir_t *dd,
     dsl_dir_t *ancestor, int64_t delta, int ondiskonly)
 {
 	uint64_t parentspace, myspace, quota, used;
+	uint64_t growth = 0;
 
 	/*
 	 * If there are no restrictions otherwise, assume we have
@@ -1214,12 +1216,16 @@ dsl_dir_space_available(dsl_dir_t *dd,
 	if (dsl_dir_phys(dd)->dd_quota != 0)
 		quota = dsl_dir_phys(dd)->dd_quota;
 	used = dsl_dir_phys(dd)->dd_used_bytes;
-	if (!ondiskonly)
+	if (!ondiskonly && dd->dd_parent == NULL)
+		used += dsl_clonedup_space_towrite(dd, &growth);
+	else if (!ondiskonly)
 		used += dsl_dir_space_towrite(dd);
 
 	if (dd->dd_parent == NULL) {
 		uint64_t poolsize = dsl_pool_adjustedsize(dd->dd_pool,
 		    ZFS_SPACE_CHECK_NORMAL);
+		if (poolsize < quota)
+			used -= growth;
 		quota = MIN(quota, poolsize);
 	}
 
@@ -1272,6 +1278,7 @@ dsl_dir_tempreserve_impl(dsl_dir_t *dd, uint64_t asize, boolean_t netfree,
 	int retval;
 	uint64_t ext_quota;
 	uint64_t ref_rsrv;
+	uint64_t growth;
 	uint64_t est_inflight, used_on_disk, parent_rsrv;
 	dsl_dataset_t *ds;
 
@@ -1279,6 +1286,7 @@ top_of_function:
 	txg = tx->tx_txg;
 	retval = EDQUOT;
 	ref_rsrv = 0;
+	growth = 0;
 	ds = (first && tx->tx_objset) ? tx->tx_objset->os_dsl_dataset : NULL;
 
 	ASSERT3U(txg, !=, 0);
@@ -1334,6 +1342,9 @@ top_of_function:
 	 * when checking for over-quota because they get one free hit.
 	 */
 	est_inflight = dsl_dir_space_towrite(dd);
+	if (dd->dd_parent == NULL)
+		est_inflight = dsl_clonedup_space_towrite(dd,
+		    &growth);
 	for (int i = 0; i < TXG_SIZE; i++)
 		est_inflight += dd->dd_tempreserved[i];
 
@@ -1352,6 +1363,9 @@ top_of_function:
 	} else {
 		used_on_disk = dsl_dir_phys(dd)->dd_used_bytes;
 	}
+
+	if (retval == ENOSPC)
+		est_inflight -= growth;
 
 	/*
 	 * If they are requesting more space, and our current estimate
@@ -2221,6 +2235,7 @@ dsl_dir_rename_sync(void *arg, dmu_tx_t *tx)
 			dsl_dir_diduse_space(newparent, DD_USED_CHILD_RSRV,
 			    unused_rsrv, 0, 0, tx);
 		}
+		dsl_clonedup_dir_rename(dd, newparent, tx);
 	}
 
 	dmu_buf_will_dirty(dd->dd_dbuf, tx);
