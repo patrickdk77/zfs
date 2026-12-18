@@ -11242,6 +11242,7 @@ spa_sync(spa_t *spa, uint64_t txg)
 	 * updates.
 	 */
 	brt_pending_apply(spa, txg);
+	spa_update_dspace(spa);
 
 	spa_sync_time_logger(spa, txg, B_FALSE);
 
