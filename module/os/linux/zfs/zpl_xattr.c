@@ -985,6 +985,8 @@ zpl_set_posix_acl(struct inode *ip, struct posix_acl *acl, int type)
 	char *name, *value = NULL;
 	int error = 0;
 	size_t size = 0;
+	umode_t mode = ip->i_mode;
+	boolean_t set_mode = B_FALSE;
 
 	if (S_ISLNK(ip->i_mode))
 		return (-EOPNOTSUPP);
@@ -993,25 +995,21 @@ zpl_set_posix_acl(struct inode *ip, struct posix_acl *acl, int type)
 	case ACL_TYPE_ACCESS:
 		name = XATTR_NAME_POSIX_ACL_ACCESS;
 		if (acl) {
-			umode_t mode = ip->i_mode;
 			error = posix_acl_equiv_mode(acl, &mode);
 			if (error < 0) {
 				return (error);
 			} else {
 				/*
-				 * The mode bits will have been set by
-				 * ->zfs_setattr()->zfs_acl_chmod_setattr()
-				 * using the ZFS ACL conversion.  If they
-				 * differ from the Posix ACL conversion dirty
-				 * the inode to write the Posix mode bits.
+				 * If the Posix conversion
+				 * changes the mode, apply it
+				 * -- but only after the ACL is
+				 * stored below, so a store that
+				 * fails (e.g. ENOSPC) cannot
+				 * leave the mode changed
+				 * without its ACL.
 				 */
-				if (ip->i_mode != mode) {
-					ip->i_mode = ITOZ(ip)->z_mode = mode;
-					zpl_inode_set_ctime_to_ts(ip,
-					    current_time(ip));
-					atomic_inc_64(&ITOZ(ip)->z_seq);
-					zfs_mark_inode_dirty(ip);
-				}
+				if (ip->i_mode != mode)
+					set_mode = B_TRUE;
 
 				if (error == 0)
 					acl = NULL;
@@ -1045,6 +1043,20 @@ zpl_set_posix_acl(struct inode *ip, struct posix_acl *acl, int type)
 		kmem_free(value, size);
 
 	if (!error) {
+		/*
+		 * The ACL is stored, so it is now safe to
+		 * publish the matching Posix mode bits.  (Otherwise
+		 * the mode is set by zfs_acl_chmod_setattr() via the
+		 * ZFS ACL conversion, which can differ.)
+		 */
+		if (set_mode) {
+			ip->i_mode = ITOZ(ip)->z_mode = mode;
+			zpl_inode_set_ctime_to_ts(ip,
+			    current_time(ip));
+			atomic_inc_64(&ITOZ(ip)->z_seq);
+			zfs_mark_inode_dirty(ip);
+		}
+
 		if (acl)
 			set_cached_acl(ip, type, acl);
 		else
