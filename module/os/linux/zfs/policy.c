@@ -259,7 +259,15 @@ secpolicy_setid_clear(vattr_t *vap, cred_t *cr)
 	    (vap->va_mode & S_ISUID) != 0 &&
 	    (vap->va_mask & AT_UID) != 0 && vap->va_uid == 0) != 0) {
 		vap->va_mask |= AT_MODE;
-		vap->va_mode &= ~(S_ISUID|S_ISGID);
+		/*
+		 * The set-user-ID bit is always cleared, but the
+		 * set-group-ID bit is only cleared when the group has
+		 * execute permission (matching should_remove_suid());
+		 * without S_IXGRP it is a mandatory-locking marker.
+		 */
+		vap->va_mode &= ~S_ISUID;
+		if ((vap->va_mode & S_IXGRP) != 0)
+			vap->va_mode &= ~S_ISGID;
 	}
 }
 

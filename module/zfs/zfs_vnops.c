@@ -564,7 +564,10 @@ zfs_clear_setid_bits_if_necessary(zfsvfs_t *zfsvfs, znode_t *zp, cred_t *cr,
 
 	/*
 	 * Clear Set-UID/Set-GID bits on successful write if not
-	 * privileged and at least one of the execute bits is set.
+	 * privileged.  Matching should_remove_suid(), the set-user-ID
+	 * bit is always cleared, but the set-group-ID bit is only
+	 * cleared when the group-execute bit is set; without it,
+	 * S_ISGID is a mandatory-locking marker and is left alone.
 	 *
 	 * It would be nice to do this after all writes have
 	 * been done, but that would still expose the ISUID/ISGID
@@ -574,13 +577,17 @@ zfs_clear_setid_bits_if_necessary(zfsvfs_t *zfsvfs, znode_t *zp, cred_t *cr,
 	 * user 0 is not an ephemeral uid.
 	 */
 	mutex_enter(&zp->z_acl_lock);
-	if ((zp->z_mode & (S_IXUSR | (S_IXUSR >> 3) | (S_IXUSR >> 6))) != 0 &&
-	    (zp->z_mode & (S_ISUID | S_ISGID)) != 0 &&
+	uint64_t clear = 0;
+	if ((zp->z_mode & S_ISUID) != 0)
+		clear |= S_ISUID;
+	if ((zp->z_mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP))
+		clear |= S_ISGID;
+	if (clear != 0 &&
 	    secpolicy_vnode_setid_retain(zp, cr,
-	    ((zp->z_mode & S_ISUID) != 0 && uid == 0)) != 0) {
+	    ((clear & S_ISUID) != 0 && uid == 0)) != 0) {
 		uint64_t newmode;
 
-		zp->z_mode &= ~(S_ISUID | S_ISGID);
+		zp->z_mode &= ~clear;
 		newmode = zp->z_mode;
 		(void) sa_update(zp->z_sa_hdl, SA_ZPL_MODE(zfsvfs),
 		    (void *)&newmode, sizeof (uint64_t), tx);
