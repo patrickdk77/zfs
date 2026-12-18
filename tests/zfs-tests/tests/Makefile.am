@@ -2345,6 +2345,7 @@ nobase_dist_datadir_zfs_tests_tests_SCRIPTS += \
 	functional/syncfs/syncfs_suspend.ksh \
 	functional/suid/cleanup.ksh \
 	functional/suid/setup.ksh \
+	functional/suid/suid_clear_no_group_exec.ksh \
 	functional/suid/suid_write_to_none.ksh \
 	functional/suid/suid_write_to_sgid.ksh \
 	functional/suid/suid_write_to_suid.ksh \

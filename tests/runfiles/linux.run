@@ -241,6 +241,10 @@ tests = ['snapdir_admin_create_destroy', 'snapdir_admin_rename_destroy',
     'snapdir_mount_destroy_defer', 'snapdir_stat_btime', 'snapdir_statfs_fsid']
 tags = ['functional', 'snapdir']
 
+[tests/functional/suid:Linux]
+tests = ['suid_clear_no_group_exec']
+tags = ['functional', 'suid']
+
 [tests/functional/syncfs:Linux]
 tests = ['syncfs_suspend']
 tags = ['functional', 'syncfs']
