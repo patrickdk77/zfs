@@ -1438,6 +1438,14 @@ zfs_domount(struct super_block *sb, const char *osname,
 	sb->s_magic = ZFS_SUPER_MAGIC;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
+	/*
+	 * Enable the S_NOSEC optimization.  Once a file is known to
+	 * carry no set-user-ID/set-group-ID bits or security
+	 * capabilities, the write path can skip the inode lock and
+	 * file_remove_privs(), so this must be set for concurrent
+	 * writes not to serialize.
+	 */
+	sb->s_flags |= SB_NOSEC;
 	sb->s_blocksize = recordsize;
 	sb->s_blocksize_bits = ilog2(recordsize);
 	zfs_set_sb_uuid(sb, zfsvfs->z_os);

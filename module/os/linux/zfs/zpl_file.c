@@ -328,6 +328,25 @@ zpl_iter_write(struct kiocb *kiocb, struct iov_iter *from)
 	if (ret)
 		return (ret);
 
+	/*
+	 * Drop set-user-ID/set-group-ID bits and security
+	 * capabilities before writing, like the generic VFS write
+	 * path.  ZFS also clears the mode bits again per-txg inside
+	 * zfs_write(), but the security.capability xattr is only
+	 * removed here.  file_remove_privs() needs the inode lock
+	 * when it has something to remove; the S_NOSEC flag (set
+	 * once a file is known clean) lets the common case skip
+	 * both the lock and the call so concurrent writes do not
+	 * serialize.
+	 */
+	if (!IS_NOSEC(ip)) {
+		spl_inode_lock(ip);
+		ret = file_remove_privs(filp);
+		spl_inode_unlock(ip);
+		if (ret)
+			return (ret);
+	}
+
 	zfs_uio_iov_iter_init(&uio, from, kiocb->ki_pos, count);
 	uio.uio_extflg |= zfs_uio_flags(kiocb);
 
