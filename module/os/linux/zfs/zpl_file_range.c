@@ -87,6 +87,20 @@ zpl_clone_file_range_impl(struct file *src_file, loff_t src_off,
 
 	zpl_remap_lock_two(src_i, dst_i);
 
+	/*
+	 * Growing the destination past RLIMIT_FSIZE (SIGXFSZ + EFBIG) or
+	 * the maximum file size must fail, just as it does for a write()
+	 * that extends the file.  Nothing else checks this on Linux:
+	 * zfs_clone_range() calls zn_rlimit_fsize(), which is a no-op
+	 * here and only real on FreeBSD, and the VFS check lives in
+	 * generic_remap_file_range_prep(), which ZFS does not call.
+	 */
+	err = inode_newsize_ok(dst_i, dst_off + (loff_t)len);
+	if (err) {
+		zpl_remap_unlock_two(src_i, dst_i);
+		return (err);
+	}
+
 	crhold(cr);
 	cookie = spl_fstrans_mark();
 

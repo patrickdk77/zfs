@@ -786,6 +786,16 @@ zpl_fallocate_common(struct inode *ip, int mode, loff_t offset, loff_t len)
 
 			if (offset + len > olen)
 				len = olen - offset;
+		} else if (offset + len > olen) {
+			/*
+			 * Without KEEP_SIZE, zfs_space() grows the file via
+			 * zfs_extend().  Growing past RLIMIT_FSIZE (SIGXFSZ
+			 * + EFBIG) or the maximum file size must fail, just
+			 * as it does for a write() that extends the file.
+			 */
+			error = inode_newsize_ok(ip, offset + len);
+			if (error)
+				goto out_unmark;
 		}
 		bf.l_type = F_WRLCK;
 		bf.l_whence = SEEK_SET;
@@ -822,6 +832,15 @@ zpl_fallocate_common(struct inode *ip, int mode, loff_t offset, loff_t len)
 			goto out_unmark;
 		}
 		if (!(mode & FALLOC_FL_KEEP_SIZE) && offset + len > olen) {
+			/*
+			 * Growing the file past RLIMIT_FSIZE (SIGXFSZ + EFBIG)
+			 * or the maximum file size must fail, just as it does
+			 * for a write() that extends the file.
+			 */
+			error = inode_newsize_ok(ip, offset + len);
+			if (error)
+				goto out_unmark;
+
 			error = zpl_enter_verify_zp(zfsvfs, zp, FTAG);
 			if (error)
 				goto out_unmark;
