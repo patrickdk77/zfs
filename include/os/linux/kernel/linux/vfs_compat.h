@@ -299,4 +299,32 @@ zpl_follow_down(struct path *path, unsigned int flags)
 #error "Unsupported kernel: no fallback implementation for follow_down()"
 #endif
 
+#ifndef HAVE_FILE_MODIFIED
+/*
+ * 5.3 API change.  file_modified() folds "clear the privileges, then
+ * update the times" into one helper.  Reproduce the upstream
+ * implementation for older kernels; file_remove_privs() (4.1) and
+ * file_update_time() both predate the minimum supported kernel.
+ */
+static inline int
+file_modified(struct file *file)
+{
+	int err;
+
+	/*
+	 * Clear the security bits if the process is not being run by
+	 * root.  This keeps people from modifying setuid and setgid
+	 * binaries.
+	 */
+	err = file_remove_privs(file);
+	if (err)
+		return (err);
+
+	if (unlikely(file->f_mode & FMODE_NOCMTIME))
+		return (0);
+
+	return (file_update_time(file));
+}
+#endif
+
 #endif /* _ZFS_VFS_H */

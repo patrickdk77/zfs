@@ -36,6 +36,7 @@
 #include <sys/unistd.h>
 #include <sys/atomic.h>
 #include <sys/zfs_dir.h>
+#include <sys/zfs_vnops.h>
 #include <sys/zfs_acl_impl.h>
 #include <sys/zfs_ioctl.h>
 #include <sys/zfs_rlock.h>
@@ -1690,6 +1691,7 @@ zfs_freesp(znode_t *zp, uint64_t off, uint64_t len, int flag, boolean_t log)
 	sa_bulk_attr_t bulk[4];
 	int count = 0;
 	int error;
+	uint64_t clear_setid_bits_txg = 0;
 
 	if ((error = sa_lookup(zp->z_sa_hdl, SA_ZPL_MODE(zfsvfs), &mode,
 	    sizeof (mode))) != 0)
@@ -1721,6 +1723,18 @@ log:
 		dmu_tx_abort(tx);
 		return (error);
 	}
+
+	/*
+	 * Freeing or zeroing space rewrites the file's contents,
+	 * so (like a write or a clone) drop set-user-ID and
+	 * set-group-ID bits for an unprivileged caller.  Reached
+	 * only on the log == TRUE content paths (F_FREESP via
+	 * zfs_space() and VOP_DEALLOCATE via zfs_deallocate());
+	 * truncation via zfs_setattr() passes log == FALSE and
+	 * clears setid in the setattr path instead.
+	 */
+	zfs_clear_setid_bits_if_necessary(zfsvfs, zp, curthread->td_ucred,
+	    &clear_setid_bits_txg, tx);
 
 	SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_MTIME(zfsvfs), NULL, mtime, 16);
 	SA_ADD_BULK_ATTR(bulk, count, SA_ZPL_CTIME(zfsvfs), NULL, ctime, 16);

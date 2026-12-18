@@ -755,8 +755,9 @@ zpl_writepage(struct page *pp, struct writeback_control *wbc)
  * persistent space reservation is not possible due to COW, snapshots, etc.
  */
 static long
-zpl_fallocate_common(struct inode *ip, int mode, loff_t offset, loff_t len)
+zpl_fallocate_common(struct file *filp, int mode, loff_t offset, loff_t len)
 {
+	struct inode *ip = file_inode(filp);
 	cred_t *cr = CRED();
 	znode_t *zp = ITOZ(ip);
 	zfsvfs_t *zfsvfs = ITOZSB(ip);
@@ -837,6 +838,19 @@ zpl_fallocate_common(struct inode *ip, int mode, loff_t offset, loff_t len)
 	}
 out_unmark:
 	spl_fstrans_unmark(cookie);
+
+	/*
+	 * A successful fallocate/punch/zero-range modifies the file, so -- like
+	 * a write -- drop any set-user-ID/set-group-ID bits and security
+	 * capabilities and bump mtime/ctime.  The inode is still locked here.
+	 * A FALLOC_FL_KEEP_SIZE preallocation changes neither the contents
+	 * nor the size, so it only drops the privileges.
+	 */
+	if (error == 0 && mode == FALLOC_FL_KEEP_SIZE)
+		error = file_remove_privs(filp);
+	else if (error == 0)
+		error = file_modified(filp);
+
 	spl_inode_unlock(ip);
 
 	crfree(cr);
@@ -847,8 +861,7 @@ out_unmark:
 static long
 zpl_fallocate(struct file *filp, int mode, loff_t offset, loff_t len)
 {
-	return zpl_fallocate_common(file_inode(filp),
-	    mode, offset, len);
+	return (zpl_fallocate_common(filp, mode, offset, len));
 }
 
 static int

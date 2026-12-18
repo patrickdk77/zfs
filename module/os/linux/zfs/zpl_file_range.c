@@ -96,6 +96,17 @@ zpl_clone_file_range_impl(struct file *src_file, loff_t src_off,
 	spl_fstrans_unmark(cookie);
 	crfree(cr);
 
+	/*
+	 * Cloning replaces the destination's contents, so -- like a write --
+	 * drop any set-user-ID/set-group-ID bits and security capabilities and
+	 * bump the mtime/ctime.  The destination inode is still held
+	 * exclusively here.  (Dedupe deliberately does NOT do this: it only
+	 * shares blocks that already compare equal, so the destination's
+	 * contents are unchanged and its privileges/times must be preserved.)
+	 */
+	if (err == 0)
+		err = file_modified(dst_file);
+
 	zpl_remap_unlock_two(src_i, dst_i);
 
 	if (err < 0)

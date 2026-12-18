@@ -34,6 +34,9 @@ extern int zfs_dedupe_range(znode_t *, uint64_t, znode_t *, uint64_t,
     uint64_t *, cred_t *, boolean_t, boolean_t *);
 extern int zfs_rewrite(znode_t *, uint64_t, uint64_t, uint64_t, uint64_t);
 
+extern void zfs_clear_setid_bits_if_necessary(zfsvfs_t *, znode_t *,
+    cred_t *, uint64_t *, dmu_tx_t *);
+
 extern int zfs_getsecattr(znode_t *, vsecattr_t *, int, cred_t *);
 extern int zfs_setsecattr(znode_t *, vsecattr_t *, int, cred_t *);
 
