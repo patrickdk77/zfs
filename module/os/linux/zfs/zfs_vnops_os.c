@@ -1614,6 +1614,11 @@ zfs_readdir(struct inode *ip, struct dir_context *ctx, cred_t *cr)
 	int		done = 0;
 	uint64_t	parent;
 	uint64_t	offset; /* must be unsigned; checks for < 1 */
+#ifdef FOP_DIR_EOF64	/* ctx->total came with it, in 7.5 */
+	boolean_t	more = (ctx->total > ctx->count);
+#else
+	boolean_t	more = B_FALSE;
+#endif
 
 	if ((error = zfs_enter_verify_zp(zfsvfs, zp, FTAG)) != 0)
 		return (error);
@@ -1726,7 +1731,16 @@ zfs_readdir(struct inode *ip, struct dir_context *ctx, cred_t *cr)
 		}
 		ctx->pos = offset;
 	}
-	zp->z_zn_prefetch = B_FALSE; /* a lookup will re-enable pre-fetching */
+
+	/*
+	 * A lookup will re-enable pre-fetching.  Since Linux 7.5
+	 * getdents() calls us once for every 4K or 8K of the caller's
+	 * buffer.  Leave it on when this pass filled up and the call
+	 * has room for another.  If the VFS ends the call early, it
+	 * stays on for the next one, which only prefetches more.
+	 */
+	if (!done || !more)
+		zp->z_zn_prefetch = B_FALSE;
 
 update:
 	zap_cursor_fini(&zc);
