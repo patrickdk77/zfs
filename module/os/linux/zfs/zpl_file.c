@@ -1478,6 +1478,13 @@ const struct file_operations zpl_dir_file_operations = {
 	.iterate_shared	= zpl_iterate,
 	.fsync		= zpl_fsync,
 	.setlease	= generic_setlease,
+#if defined(FOP_DIR_EOF64) && defined(_LP64)
+	/*
+	 * INT_MAX is a valid cookie, so leave out FOP_DIR_EOF.  On
+	 * 32-bit, generic_file_llseek() refuses LLONG_MAX.
+	 */
+	.fop_flags	= FOP_DIR_EOF64,
+#endif
 	.unlocked_ioctl = zpl_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl   = zpl_compat_ioctl,

@@ -1633,6 +1633,17 @@ zfs_readdir(struct inode *ip, struct dir_context *ctx, cred_t *cr)
 	if (zp->z_unlinked)
 		goto out;
 
+#ifdef FOP_DIR_EOF64
+	/*
+	 * The VFS moved the position here at the end of a directory.
+	 * It is not a cookie, but the cursor would take it for one.
+	 */
+	if (ctx->pos == LLONG_MAX) {
+		ctx->eof = true;
+		goto out;
+	}
+#endif
+
 	error = 0;
 	os = zfsvfs->z_os;
 	offset = ctx->pos;
@@ -1745,8 +1756,12 @@ zfs_readdir(struct inode *ip, struct dir_context *ctx, cred_t *cr)
 update:
 	zap_cursor_fini(&zc);
 	zap_attribute_free(zap);
-	if (error == ENOENT)
+	if (error == ENOENT) {
 		error = 0;
+#ifdef FOP_DIR_EOF64
+		ctx->eof = true;
+#endif
+	}
 out:
 	zfs_exit(zfsvfs, FTAG);
 
