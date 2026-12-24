@@ -159,10 +159,13 @@ static const struct seq_operations procfs_list_seq_ops = {
 static int
 procfs_list_open(struct inode *inode, struct file *filp)
 {
+	/* Since Linux 7.5 procfs has already opened the seq_file. */
+#ifndef HAVE_PROC_OPS_SEQ_OPS
 	int rc = seq_open_private(filp, &procfs_list_seq_ops,
 	    sizeof (procfs_list_cursor_t));
 	if (rc != 0)
 		return (rc);
+#endif
 
 	struct seq_file *f = filp->private_data;
 	procfs_list_cursor_t *cursor = f->private;
@@ -174,8 +177,13 @@ procfs_list_open(struct inode *inode, struct file *filp)
 }
 
 static ssize_t
+#ifdef HAVE_PROC_OPS_SEQ_OPS
+procfs_list_write(struct file *filp, char *buf, size_t len,
+    loff_t *ppos)
+#else
 procfs_list_write(struct file *filp, const char __user *buf, size_t len,
     loff_t *ppos)
+#endif
 {
 	struct seq_file *f = filp->private_data;
 	procfs_list_cursor_t *cursor = f->private;
@@ -189,7 +197,13 @@ procfs_list_write(struct file *filp, const char __user *buf, size_t len,
 }
 
 static const kstat_proc_op_t procfs_list_operations = {
-#ifdef HAVE_PROC_OPS_STRUCT
+#if defined(HAVE_PROC_OPS_SEQ_OPS)
+	.proc_open	= procfs_list_open,
+	.proc_seq_ops	= &procfs_list_seq_ops,
+	.proc_state_size = sizeof (procfs_list_cursor_t),
+	.proc_write_buf	= procfs_list_write,
+	.proc_flags	= PROC_ENTRY_SHORT_WRITES,
+#elif defined(HAVE_PROC_OPS_STRUCT)
 	.proc_open	= procfs_list_open,
 	.proc_write	= procfs_list_write,
 	.proc_read	= seq_read,

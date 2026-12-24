@@ -460,11 +460,13 @@ static int
 proc_kstat_open(struct inode *inode, struct file *filp)
 {
 	struct seq_file *f;
-	int rc;
 
-	rc = seq_open(filp, &kstat_seq_ops);
+	/* Since Linux 7.5 procfs has already opened the seq_file. */
+#ifndef HAVE_PROC_OPS_SEQ_OPS
+	int rc = seq_open(filp, &kstat_seq_ops);
 	if (rc)
 		return (rc);
+#endif
 
 	f = filp->private_data;
 	f->private = SPL_PDE_DATA(inode);
@@ -473,8 +475,13 @@ proc_kstat_open(struct inode *inode, struct file *filp)
 }
 
 static ssize_t
+#ifdef HAVE_PROC_OPS_SEQ_OPS
+proc_kstat_write(struct file *filp, char *buf, size_t len,
+    loff_t *ppos)
+#else
 proc_kstat_write(struct file *filp, const char __user *buf, size_t len,
     loff_t *ppos)
+#endif
 {
 	struct seq_file *f = filp->private_data;
 	kstat_t *ksp = f->private;
@@ -494,7 +501,12 @@ proc_kstat_write(struct file *filp, const char __user *buf, size_t len,
 }
 
 static const kstat_proc_op_t proc_kstat_operations = {
-#ifdef HAVE_PROC_OPS_STRUCT
+#if defined(HAVE_PROC_OPS_SEQ_OPS)
+	.proc_open	= proc_kstat_open,
+	.proc_seq_ops	= &kstat_seq_ops,
+	.proc_write_buf	= proc_kstat_write,
+	.proc_flags	= PROC_ENTRY_SHORT_WRITES,
+#elif defined(HAVE_PROC_OPS_STRUCT)
 	.proc_open	= proc_kstat_open,
 	.proc_write	= proc_kstat_write,
 	.proc_read	= seq_read,
