@@ -65,12 +65,18 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_MM_PAGE_FLAGS], [
 	ZFS_AC_KERNEL_SRC_MM_PAGE_FLAG_PRIVATE
 	ZFS_AC_KERNEL_SRC_MM_PAGE_FLAGS_STRUCT
 	ZFS_AC_KERNEL_SRC_MM_PAGE_WRITEBACK
+	ZFS_AC_KERNEL_SRC_MM_FIND_LOCK_PAGE
+	ZFS_AC_KERNEL_SRC_MM_END_PAGE_WRITEBACK
+	ZFS_AC_KERNEL_SRC_MM_CLEAR_PAGE_DIRTY_FOR_IO
 ])
 AC_DEFUN([ZFS_AC_KERNEL_MM_PAGE_FLAGS], [
 	ZFS_AC_KERNEL_MM_PAGE_FLAG_ERROR
 	ZFS_AC_KERNEL_MM_PAGE_FLAG_PRIVATE
 	ZFS_AC_KERNEL_MM_PAGE_FLAGS_STRUCT
 	ZFS_AC_KERNEL_MM_PAGE_WRITEBACK
+	ZFS_AC_KERNEL_MM_FIND_LOCK_PAGE
+	ZFS_AC_KERNEL_MM_END_PAGE_WRITEBACK
+	ZFS_AC_KERNEL_MM_CLEAR_PAGE_DIRTY_FOR_IO
 ])
 
 AC_DEFUN([ZFS_AC_KERNEL_SRC_MM_PAGE_WRITEBACK], [
@@ -86,6 +92,71 @@ AC_DEFUN([ZFS_AC_KERNEL_MM_PAGE_WRITEBACK], [
 	ZFS_LINUX_TEST_RESULT([mm_page_writeback], [
 		AC_MSG_RESULT([yes])
 		AC_DEFINE(HAVE_MM_PAGE_WRITEBACK, 1, [PageWriteback() exists])
+	],[
+		AC_MSG_RESULT([no])
+	])
+])
+
+dnl #
+dnl # 7.5 API change
+dnl # The struct page wrappers find_lock_page(), end_page_writeback()
+dnl # and clear_page_dirty_for_io() are gone.
+dnl #
+AC_DEFUN([ZFS_AC_KERNEL_SRC_MM_FIND_LOCK_PAGE], [
+	ZFS_LINUX_TEST_SRC([mm_find_lock_page], [
+		#include <linux/mm.h>
+		#include <linux/pagemap.h>
+	],[
+		struct page *p __attribute__ ((unused)) =
+		    find_lock_page(NULL, 0);
+	])
+])
+AC_DEFUN([ZFS_AC_KERNEL_MM_FIND_LOCK_PAGE], [
+	AC_MSG_CHECKING([whether find_lock_page() exists])
+	ZFS_LINUX_TEST_RESULT([mm_find_lock_page], [
+		AC_MSG_RESULT([yes])
+		AC_DEFINE(HAVE_MM_FIND_LOCK_PAGE, 1,
+		    [find_lock_page() exists])
+	],[
+		AC_MSG_RESULT([no])
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_SRC_MM_END_PAGE_WRITEBACK], [
+	ZFS_LINUX_TEST_SRC([mm_end_page_writeback], [
+		#include <linux/mm.h>
+		#include <linux/pagemap.h>
+	],[
+		struct page *p = NULL;
+		end_page_writeback(p);
+	])
+])
+AC_DEFUN([ZFS_AC_KERNEL_MM_END_PAGE_WRITEBACK], [
+	AC_MSG_CHECKING([whether end_page_writeback() exists])
+	ZFS_LINUX_TEST_RESULT([mm_end_page_writeback], [
+		AC_MSG_RESULT([yes])
+		AC_DEFINE(HAVE_MM_END_PAGE_WRITEBACK, 1,
+		    [end_page_writeback() exists])
+	],[
+		AC_MSG_RESULT([no])
+	])
+])
+
+AC_DEFUN([ZFS_AC_KERNEL_SRC_MM_CLEAR_PAGE_DIRTY_FOR_IO], [
+	ZFS_LINUX_TEST_SRC([mm_clear_page_dirty_for_io], [
+		#include <linux/mm.h>
+		#include <linux/pagemap.h>
+	],[
+		struct page *p = NULL;
+		(void) clear_page_dirty_for_io(p);
+	])
+])
+AC_DEFUN([ZFS_AC_KERNEL_MM_CLEAR_PAGE_DIRTY_FOR_IO], [
+	AC_MSG_CHECKING([whether clear_page_dirty_for_io() exists])
+	ZFS_LINUX_TEST_RESULT([mm_clear_page_dirty_for_io], [
+		AC_MSG_RESULT([yes])
+		AC_DEFINE(HAVE_MM_CLEAR_PAGE_DIRTY_FOR_IO, 1,
+		    [clear_page_dirty_for_io() exists])
 	],[
 		AC_MSG_RESULT([no])
 	])

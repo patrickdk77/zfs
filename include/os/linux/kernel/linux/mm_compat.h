@@ -63,4 +63,18 @@
 #define	PageWriteback(p)	folio_test_writeback(page_folio(p))
 #endif
 
+/*
+ * 7.5 removes these struct page wrappers. Use what they wrapped.
+ */
+#ifndef HAVE_MM_FIND_LOCK_PAGE
+#define	find_lock_page(m, i)	pagecache_get_page(m, i, FGP_LOCK, 0)
+#endif
+#ifndef HAVE_MM_END_PAGE_WRITEBACK
+#define	end_page_writeback(p)	folio_end_writeback(page_folio(p))
+#endif
+#ifndef HAVE_MM_CLEAR_PAGE_DIRTY_FOR_IO
+#define	clear_page_dirty_for_io(p)	\
+	folio_clear_dirty_for_io(page_folio(p))
+#endif
+
 #endif /* _ZFS_MM_COMPAT_H */
